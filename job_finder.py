@@ -3,8 +3,8 @@ import os
 import re
 import requests
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 SEEN_FILE = "seen_jobs.json"
 
@@ -25,9 +25,39 @@ GREENHOUSE_BOARDS = [
     "freshworks",
 ]
 
-INCLUDE_KEYWORDS = ["react", "frontend", "front-end", "front end", "ui developer", "ui engineer", "full stack", "fullstack"]
-EXCLUDE_KEYWORDS = ["senior", "sr.", "staff", "principal", "lead", "manager", "director", "architect", "distinguished", "intern", "iii", "l5"]
-LOCATION_KEYWORDS = ["india", "hyderabad", "bengaluru", "bangalore", "pune", "remote", "anywhere"]
+INCLUDE_KEYWORDS = [
+    "react",
+    "frontend",
+    "front-end",
+    "front end",
+    "ui developer",
+    "ui engineer",
+    "full stack",
+    "fullstack",
+]
+EXCLUDE_KEYWORDS = [
+    "senior",
+    "sr.",
+    "staff",
+    "principal",
+    "lead",
+    "manager",
+    "director",
+    "architect",
+    "distinguished",
+    "intern",
+    "iii",
+    "l5",
+]
+LOCATION_KEYWORDS = [
+    "india",
+    "hyderabad",
+    "bengaluru",
+    "bangalore",
+    "pune",
+    "remote",
+    "anywhere",
+]
 
 MY_PROFILE = (
     "Associate Software Engineer (~1.7-2 years experience). "
@@ -139,7 +169,7 @@ def fetch_remotive_jobs() -> list[dict]:
 
 def send_telegram(message: str) -> None:
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(
+    resp = requests.post(
         url,
         json={
             "chat_id": CHAT_ID,
@@ -148,6 +178,8 @@ def send_telegram(message: str) -> None:
         },
         timeout=15,
     )
+    print("Telegram response:", resp.status_code, resp.text)
+    resp.raise_for_status()
 
 
 def main() -> None:
