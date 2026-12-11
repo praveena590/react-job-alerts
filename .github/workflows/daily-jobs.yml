@@ -1,0 +1,37 @@
+name: Daily React Job Alerts
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # 8:30 AM IST daily
+  workflow_dispatch:     # Lets you test manually from the Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  search-jobs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run job finder
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python job_finder.py
+
+      - name: Save seen jobs
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add seen_jobs.json
+          git diff --staged --quiet || (git commit -m "Update seen jobs" && git push)
