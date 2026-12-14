@@ -2,8 +2,8 @@ name: Daily React Job Alerts
 
 on:
   schedule:
-    - cron: '0 3 * * *' # 8:30 AM IST daily
-  workflow_dispatch:     # Lets you test manually from the Actions tab
+    - cron: '0 3,13 * * *'   # Runs at 8:30 AM IST and 6:30 PM IST
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,17 +21,23 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install requests
 
       - name: Run job finder
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
         run: python job_finder.py
 
-      - name: Save seen jobs
+      - name: Save updated seen_jobs.json
         run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add seen_jobs.json
-          git diff --staged --quiet || (git commit -m "Update seen jobs" && git push)
+          git diff --staged --quiet || git commit -m "Update seen jobs [skip ci]"
+          git push
