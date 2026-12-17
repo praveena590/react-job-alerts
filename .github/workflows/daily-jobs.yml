@@ -2,14 +2,14 @@ name: Daily React Job Alerts
 
 on:
   schedule:
-    - cron: '0 3,13 * * *'   # Runs at 8:30 AM IST and 6:30 PM IST
+    - cron: '15 6 * * *'   # 11:45 AM IST daily (avoids :00 queue spikes)
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  search-jobs:
+  run-job-alerts:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -18,7 +18,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Install dependencies
         run: pip install requests
@@ -28,16 +28,18 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.5-flash-lite
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
         run: python job_finder.py
 
-      - name: Save updated seen_jobs.json
+      - name: Commit updated seen list and tracker
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add seen_jobs.json
-          git diff --staged --quiet || git commit -m "Update seen jobs [skip ci]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f seen_jobs.json ]; then git add seen_jobs.json; fi
+          if [ -f jobs_tracker.csv ]; then git add jobs_tracker.csv; fi
+          git diff --cached --quiet || git commit -m "Update seen jobs and tracker"
           git push
