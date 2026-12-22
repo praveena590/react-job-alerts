@@ -4,6 +4,7 @@ import csv
 import html
 import json
 import os
+import random
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -14,7 +15,16 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 
 # Optional keys (any source without a key is skipped automatically)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = os.environ.get(
+    "GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.6-flash"
+).strip()
+
+GEMINI_MODELS = []
+for _m in [GEMINI_MODEL] + [x.strip() for x in GEMINI_FALLBACK_MODELS.split(",") if x.strip()]:
+    if _m not in GEMINI_MODELS:
+        GEMINI_MODELS.append(_m)
+
 RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY", "").strip()
 ADZUNA_APP_ID = os.environ.get("ADZUNA_APP_ID", "").strip()
 ADZUNA_APP_KEY = os.environ.get("ADZUNA_APP_KEY", "").strip()
@@ -27,7 +37,7 @@ MIN_FIT_SCORE = 7         # Minimum Gemini fit score (out of 10) to send to Tele
 MAX_GEMINI_EVAL = 45      # Max unseen newest candidates evaluated per run
 MAX_TELEGRAM_JOBS = 20    # Max matched jobs delivered per run
 GEMINI_DELAY_SEC = 1.0    # Small delay between Gemini calls to respect free-tier RPM
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; SkillMatchJobAlertBot/1.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; FrontendJobAlertBot/2.0)"}
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -73,24 +83,15 @@ SMARTRECRUITERS_BOARDS = [
     "Nielsen", "Sutherland", "Equifax", "Ubisoft", "Eurofins",
 ]
 
-# --- BROAD SKILL-MATCHED FILTERING RULES (1.8 YRS / 1 YR 9 MOS, INDIA / INDIA-REMOTE) ---
+# --- FRONTEND / REACT.JS ONLY FILTERING RULES (1.8 YRS, INDIA / INDIA-REMOTE) ---
 
 INCLUDE_TITLE_KEYWORDS = [
-    # Frontend / UI / Web
-    "react", "reactjs", "react.js", "frontend", "front-end", "front end",
-    "ui developer", "ui engineer", "web developer", "web engineer",
-    "javascript", "typescript",
-    # Full-Stack / General Software Engineering / Product
-    "full stack", "full-stack", "fullstack",
-    "software engineer", "software development engineer", "software developer",
-    "associate software", "associate engineer",
-    "sde", "application developer", "application engineer",
-    "product engineer", "web application", "member of technical staff",
-    "mts", "programmer analyst", "systems engineer",
-    # Backend / API / AI / Integration (filtered tightly by skill overlap + Gemini)
-    "java developer", "java engineer", "spring boot", "api developer",
-    "integration engineer", "solutions engineer",
-    "ai engineer", "ai developer", "genai", "llm", "rag",
+    "react", "reactjs", "react.js",
+    "frontend", "front-end", "front end",
+    "ui developer", "ui engineer", "web ui",
+    "web developer", "web engineer",
+    "javascript developer", "javascript engineer",
+    "typescript developer", "typescript engineer",
 ]
 
 EXCLUDE_TITLE_KEYWORDS = [
@@ -102,14 +103,14 @@ EXCLUDE_TITLE_KEYWORDS = [
     "intern", "internship", "trainee", "apprentice",
     # Non-matching primary stacks / platforms
     "react native", "ios", "android", "flutter", "swift", "kotlin", "xamarin",
-    "angular", "vue", "svelte",
+    "angular", "vue", "svelte", "next.js", "nextjs",
     "wordpress", "shopify", "wix", "webflow", "drupal", "magento",
     "salesforce", "sap", "oracle", "peoplesoft", "workday", "servicenow",
     "cobol", "mainframe", "abap",
     "php", "laravel", "ruby", "rails", "dotnet", ".net", "c#", "c++",
     "embedded", "firmware", "vlsi", "fpga", "golang", "rust", "scala", "elixir",
     "unity", "unreal", "game developer",
-    # Non-matching job functions (avoid bare "data" / "test" so UI/data-viz roles pass)
+    # Non-matching job functions
     "qa engineer", "qa analyst", "qa lead", "sdet", "manual test",
     "automation test", "test engineer", "tester", "quality assurance",
     "devops", "sre", "site reliability", "cloud engineer", "infrastructure",
@@ -118,16 +119,23 @@ EXCLUDE_TITLE_KEYWORDS = [
     "bi developer", "business intelligence", "power bi", "tableau", "etl",
     "machine learning", "ml engineer", "deep learning", "computer vision",
     "research scientist", "dba", "database admin",
-    "graphic designer", "ui/ux designer", "ux designer", "product designer",
+    "graphic designer", "ui/ux designer", "ux/ui designer", "ux designer", "product designer", "ui designer",
     "scrum master", "project manager", "business analyst",
     "sales", "marketing", "recruiter", "hr ", "finance", "accountant",
     "support specialist", "customer support", "it support", "desktop support",
     "bpo", "content writer", "technical writer",
 ]
 
+# Word-boundary exclusions so "Java" blocks Java/Spring roles without blocking "JavaScript"
+EXCLUDE_TITLE_REGEX = re.compile(
+    r"\b(?:java(?!script)|spring\s*boot|springboot|back[- ]?end|python|golang|node(?:\.?js)?|"
+    r"full[- ]?stack|fullstack|modernization|ai\s+engineer|ai\s+developer|genai|llm|rag)\b",
+    re.IGNORECASE,
+)
+
 SENIOR_LEVEL_REGEX = re.compile(r"\b(?:ii|iii|iv|sde-?2|sde-?3|l4|l5)\b", re.IGNORECASE)
 
-# Uses negative lookbehind so ranges like "1-4 years", "2 - 4 yrs", "2 to 4 years" are NOT falsely rejected
+# Negative lookbehind keeps ranges like "1-4 years", "2 - 4 yrs", "2 to 4 years" eligible
 HIGH_EXP_REGEX = re.compile(
     r"(?<![\-–])(?<![\-–]\s)(?<!to\s)\b(?:[4-9]|1[0-5])\s*\+\s*(?:years?|yrs?)\b"
     r"|\b(?:minimum|min\.?|at least|over)\s+(?:[4-9]|1[0-5])\s*(?:years?|yrs?)\b"
@@ -137,35 +145,34 @@ HIGH_EXP_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# Verified candidate skills (word-boundary regexes to prevent false positives)
+# Verified frontend/UI skills only (no Java/Spring Boot/RAG so backend JDs never score artificially)
 PRIMARY_SKILL_PATTERNS = [
     ("React", re.compile(r"\breact(?:\.js|js)?\b(?!\s*native)", re.IGNORECASE)),
     ("TypeScript", re.compile(r"\btypescript\b", re.IGNORECASE)),
     ("JavaScript", re.compile(r"\bjavascript\b", re.IGNORECASE)),
     ("Redux", re.compile(r"\bredux\b", re.IGNORECASE)),
+    ("Hookstate", re.compile(r"\bhookstate\b", re.IGNORECASE)),
     ("AG Grid", re.compile(r"\bag[\s\-]?grid\b", re.IGNORECASE)),
     ("React Flow", re.compile(r"\breact[\s\-]?flow\b", re.IGNORECASE)),
     ("Ant Design", re.compile(r"\bant\s*design\b|\bantd\b", re.IGNORECASE)),
     ("Material UI", re.compile(r"\bmaterial[\s\-]?ui\b|\bmui\b", re.IGNORECASE)),
     ("Tailwind CSS", re.compile(r"\btailwind(?:\s*css)?\b", re.IGNORECASE)),
     ("SCSS", re.compile(r"\bscss\b|\bsass\b", re.IGNORECASE)),
-    ("Spring Boot", re.compile(r"\bspring\s*boot\b|\bspringboot\b", re.IGNORECASE)),
 ]
 
 SECONDARY_SKILL_PATTERNS = [
-    ("Java", re.compile(r"\bjava\b(?!script)", re.IGNORECASE)),
     ("HTML/CSS", re.compile(r"\bhtml5?\b|\bcss3?\b", re.IGNORECASE)),
     ("REST APIs", re.compile(r"\brest(?:ful)?\s*apis?\b", re.IGNORECASE)),
     ("Axios", re.compile(r"\baxios\b", re.IGNORECASE)),
     ("RBAC", re.compile(r"\brbac\b|role[\s\-]based\s+access", re.IGNORECASE)),
-    ("RAG/GenAI", re.compile(r"\brag\b|retrieval[\s\-]augmented|\bgenerative\s*ai\b|\bgenai\b|\bllm\b", re.IGNORECASE)),
     ("Figma", re.compile(r"\bfigma\b", re.IGNORECASE)),
     ("Git", re.compile(r"\bgit\b|\bgithub\b", re.IGNORECASE)),
+    ("Responsive Design", re.compile(r"\bresponsive\b", re.IGNORECASE)),
 ]
 
 EXPLICIT_TITLE_OVERRIDE_TOKENS = (
     "react", "reactjs", "react.js", "frontend", "front-end", "front end",
-    "ui developer", "ui engineer", "spring boot",
+    "ui developer", "ui engineer", "web ui",
 )
 
 INDIA_LOCATIONS = [
@@ -204,21 +211,22 @@ COMPANY_SUFFIX_REGEX = re.compile(
 
 MY_PROFILE = (
     "Associate Software Engineer at Prasaditya Idea Private Limited, Hyderabad, India (Immediate Joiner). "
-    "Experience: 1 year 9 months (~1.8 yrs) total continuous hands-on work on the main production product "
-    "(Trainee Software Engineer / Internship Mar-Aug 2025: primarily React frontend + minor backend support tasks "
-    "such as basic API adjustments, bug fixes, and integration troubleshooting; converted to Full-Time "
-    "Associate Software Engineer Sep 2025-Present, ~1.3 yrs FT). "
-    "Target: ANY realistic ~0-3 YOE role matching candidate skills — Frontend / React.js, Full-Stack (React + REST/Java/Spring Boot), "
-    "Associate Software Engineer / SDE-1, Software Developer, UI/Web Engineer, JavaScript/TypeScript Developer, "
-    "Junior AI/RAG Application Developer, or Solutions/Integration Engineer — 6-8 LPA, Hyderabad, Bengaluru, Pune, or India-eligible Remote. "
-    "Core Frontend & UI: React.js, TypeScript, JavaScript (ES6+), HTML5, CSS3, SCSS, Tailwind CSS, Responsive Web Design, "
-    "Code Splitting/Lazy Loading, RBAC, Ant Design, Material UI (MUI), AG Grid, React Flow, Redux, React Hooks, Hookstate. "
-    "API & Tooling: REST APIs, Axios, Async/Await, Error Handling, Git & GitHub (Branching, Rebasing, Code Reviews), "
-    "Figma, AI Coding Assistants (ChatGPT, Claude, Gemini). "
-    "Enterprise work (Kagami Studio & Kagami Runtime Web): Entity Builder, Audit Logs, Report Builder, Editable Reports, "
-    "RBAC / Role Management, Role Hierarchy graph visualization using React Flow, AG Grid layout and state sync bug fixes. "
-    "Project & Supporting Backend Exposure: DocChat POC (RAG Document Q&A App using React, TypeScript, Redux, Java/Spring Boot REST API, "
-    "vector similarity search, streaming answers) plus minor trainee-period backend support tasks."
+    "Experience: 1 year 9 months (~1.8 yrs) total continuous hands-on frontend work on production web apps "
+    "(Trainee Software Engineer Mar-Aug 2025: primarily React frontend + minor API/bug-fix support; "
+    "Full-Time Associate Software Engineer Sep 2025-Present). "
+    "Target: STRICTLY Frontend / React.js / UI / Web UI Developer roles (~0-3 YOE), 6-8 LPA, "
+    "Hyderabad, Bengaluru, Pune, or India-eligible Remote. NOT looking for Backend, Java/Spring Boot, "
+    "Full-Stack Java, Modernization, AI/ML, or DevOps roles. "
+    "Core Frontend & UI: React.js, TypeScript, JavaScript (ES6+), HTML5, CSS3, SCSS, Tailwind CSS, "
+    "Responsive Web Design, Code Splitting/Lazy Loading, RBAC UI, Ant Design, Material UI (MUI), "
+    "AG Grid, React Flow, Redux, React Hooks (including custom hooks), Hookstate. "
+    "API & Tooling: REST API integration with Axios, Async/Await, Error Handling, Git & GitHub "
+    "(Branching, Rebasing, Code Reviews), Figma to code. "
+    "Production work (Kagami Studio & Kagami Runtime Web): Entity Builder, Audit Logs, Report Builder, "
+    "Editable Reports, RBAC / Role Management, Role Hierarchy graph layout in React Flow, AG Grid layout "
+    "and state sync bug fixes. "
+    "Personal POC ONLY (not production backend experience): DocChat RAG Q&A POC (React, TypeScript, Redux "
+    "frontend connected to a Spring Boot REST API)."
 )
 
 
@@ -262,7 +270,6 @@ def clean_html(raw: str, max_len: int | None = 2500) -> str:
 
 
 def extract_direct_email(raw_text: str) -> str:
-    """Scan full raw description/HTML for a likely HR/recruiter contact email."""
     if not raw_text:
         return ""
     decoded = html.unescape(raw_text)
@@ -382,6 +389,8 @@ def is_match(title: str, location: str, snippet: str = "") -> bool:
         return False
     if any(k in t for k in EXCLUDE_TITLE_KEYWORDS):
         return False
+    if EXCLUDE_TITLE_REGEX.search(t):
+        return False
     if SENIOR_LEVEL_REGEX.search(t):
         return False
     if HIGH_EXP_REGEX.search(full_text):
@@ -389,17 +398,14 @@ def is_match(title: str, location: str, snippet: str = "") -> bool:
     if not is_valid_location(location, snippet):
         return False
 
-    primary, secondary = extract_matched_skills(title, snippet)
+    primary, _ = extract_matched_skills(title, snippet)
     has_explicit_title_skill = any(k in t for k in EXPLICIT_TITLE_OVERRIDE_TOKENS)
 
-    # Allow explicit Frontend/React/UI/Spring Boot titles even on title-only APIs (e.g., SmartRecruiters);
-    # otherwise require at least 1 primary skill AND 2+ total verified skill overlaps.
+    # Allow explicit React/Frontend/UI titles (including title-only APIs like SmartRecruiters);
+    # generic titles like "Web Developer" must match at least 1 frontend primary skill (React/TS/JS/etc.).
     if has_explicit_title_skill:
         return True
-    if len(primary) >= 1 and (len(primary) + len(secondary)) >= 2:
-        return True
-
-    return False
+    return len(primary) >= 1
 
 
 def make_job(
@@ -472,13 +478,14 @@ def parse_gemini_json(text: str) -> dict | None:
     if not isinstance(missing, list):
         missing = [str(missing)] if missing else []
     missing_clean = [str(k).strip() for k in missing if str(k).strip()][:3]
-    role_type = re.sub(r"\s+", " ", str(data.get("role_type", "Software")).strip())[:30]
+    role_type = re.sub(r"\s+", " ", str(data.get("role_type", "Frontend")).strip())[:30]
     outreach = re.sub(r"\s+", " ", str(data.get("outreach_note", "")).strip())[:320]
     reason = re.sub(r"\s+", " ", str(data.get("reason", "")).strip())[:140]
     yoe = re.sub(r"\s+", " ", str(data.get("yoe_mentioned", "Not listed")).strip())[:35]
     return {
+        "eval_ok": True,
         "score": score,
-        "role_type": role_type or "Software",
+        "role_type": role_type or "Frontend",
         "yoe_mentioned": yoe or "Not listed",
         "reason": reason,
         "missing_keywords": missing_clean,
@@ -490,77 +497,92 @@ def evaluate_job_with_gemini(job: dict, stats: dict) -> dict:
     if not GEMINI_API_KEY:
         stats["skipped"] += 1
         return {
-            "score": 8,
-            "role_type": "Check JD",
+            "eval_ok": False,
+            "score": 0,
+            "role_type": "Unverified",
             "yoe_mentioned": "Check JD",
             "reason": "GEMINI_API_KEY not configured",
             "missing_keywords": [],
             "outreach_note": "",
         }
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     prompt = (
         f"Candidate:\n{MY_PROFILE}\n\n"
         f"Job Title: {job['title']}\n"
         f"Company: {job['company']}\n"
         f"Location: {job['location']}\n"
-        f"Pre-matched Skills: {', '.join(job.get('matched_skills', [])) or 'None'}\n"
+        f"Pre-matched Frontend Skills: {', '.join(job.get('matched_skills', [])) or 'None'}\n"
         f"Direct Email Found: {job.get('direct_email') or 'None'}\n"
         f"Description snippet:\n{job.get('snippet', 'N/A')}\n\n"
-        "Evaluate fit for ANY role matching this candidate's skills (Frontend, Full-Stack, Software Engineer/SDE-1, "
-        "Web/Application Developer, Junior AI/RAG App Engineer, or Solutions/Integration Engineer — not only Frontend).\n"
+        "Evaluate fit STRICTLY for Frontend / React.js / UI Engineering roles.\n"
         "Return ONLY valid JSON with these exact keys:\n"
         "{\n"
         '  "score": <integer 1-10>,\n'
-        '  "role_type": "<one of: Frontend, Full-Stack, SWE / General, AI / RAG App, Java / Backend, Solutions / Integration>",\n'
+        '  "role_type": "<one of: Frontend / React, UI Engineer, Web UI, Backend / Full-Stack (Skip)>",\n'
         '  "yoe_mentioned": "<e.g. 1-3 yrs, 2+ yrs, or Not listed>",\n'
-        '  "reason": "<max 15 words on fit>",\n'
-        '  "missing_keywords": ["<up to 3 JD skills missing or under-emphasized in candidate profile>"],\n'
-        '  "outreach_note": "<concise 2-line cold email or LinkedIn DM tailored to this specific role and its strongest overlapping verified skills; never invent skills or experience>"\n'
+        '  "reason": "<max 15 words on frontend fit>",\n'
+        '  "missing_keywords": ["<up to 3 JD frontend skills missing or under-emphasized>"],\n'
+        '  "outreach_note": "<2 short plain, human sentences tailored to this frontend role; NEVER claim production Java/Spring Boot, Next.js, or Dagre experience>"\n'
         "}\n"
-        "Scoring rules:\n"
-        "- Give 7-10 if realistic ~0-3 YOE, open to candidates in India, and core duties substantially match the candidate's verified skills (React/TS/JS/UI/Redux/REST APIs, or Full-Stack/SWE/AI-RAG combining frontend with supporting Java/Spring Boot).\n"
-        "- Give 5-6 if it is a heavy stretch (e.g. pure backend requiring Kafka/Docker/Kubernetes/AWS/microservices depth, or requiring production Node.js/Python/Angular/Next.js as the main mandatory stack).\n"
-        "- Give 1-4 if ANY apply: requires 4+ years, US/UK/EU-only location or authorization, senior/lead/manager role, or minimal skill overlap."
+        "Strict scoring rules:\n"
+        "- Give 7-10 ONLY if primary day-to-day duties are Frontend / UI engineering with React.js, JavaScript, or TypeScript (HTML/CSS, Redux/state management, AntD/MUI, AG Grid, REST API integration), open to India candidates, and realistic for ~0-3 YOE.\n"
+        "- Give 5-6 if it requires production Next.js, heavy backend ownership, GraphQL/SSR mastery, or a borderline stretch like 3-4 YOE.\n"
+        "- Give 1-4 if ANY apply: primary focus is Java/Spring Boot, backend APIs, Python, Node.js, Angular, Vue, React Native, DevOps, AI/ML engineering, requires 4+ years, US/UK/EU-only, or senior/lead/manager."
     )
 
+    # Note: sampling params like temperature/top_p/top_k are deprecated on Gemini 3.5 Flash-Lite / 3.6 Flash
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "temperature": 0.2,
         },
     }
+    headers = {
+        "x-goog-api-key": GEMINI_API_KEY,
+        "Content-Type": "application/json",
+    }
 
-    for attempt in range(2):
-        try:
-            resp = requests.post(url, json=payload, timeout=20)
-            if resp.status_code == 429 and attempt == 0:
-                time.sleep(5)
-                continue
-            if resp.status_code != 200:
-                stats["errors"] += 1
-                stats["last_error"] = f"HTTP {resp.status_code}"
+    last_err = "unknown"
+    for model_name in GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, headers=headers, json=payload, timeout=25)
+                if resp.status_code == 200:
+                    parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    raw_text = parts[0].get("text", "") if parts else ""
+                    parsed = parse_gemini_json(raw_text)
+                    if parsed:
+                        stats["evaluated"] += 1
+                        stats["models_used"][model_name] = stats["models_used"].get(model_name, 0) + 1
+                        return parsed
+                    last_err = f"{model_name}: invalid JSON"
+                    break
+                last_err = f"{model_name}: HTTP {resp.status_code}"
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    if attempt < 2:
+                        time.sleep((2 ** attempt) + random.uniform(0.3, 1.0))
+                        continue
+                    break  # Move to next fallback model
+                if resp.status_code == 404:
+                    break  # Model unavailable; try next fallback model
                 break
-            parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            raw_text = parts[0].get("text", "") if parts else ""
-            parsed = parse_gemini_json(raw_text)
-            if parsed:
-                stats["evaluated"] += 1
-                return parsed
-            stats["errors"] += 1
-            stats["last_error"] = "Invalid JSON response"
-            break
-        except Exception as exc:
-            stats["errors"] += 1
-            stats["last_error"] = type(exc).__name__
-            break
+            except Exception as exc:
+                last_err = f"{model_name}: {type(exc).__name__}"
+                if attempt < 2:
+                    time.sleep((2 ** attempt) + random.uniform(0.3, 1.0))
+                    continue
+                break
 
+    # Do NOT auto-pass failed checks — score=0 and eval_ok=False so main() defers this job to retry next run
+    stats["errors"] += 1
+    stats["last_error"] = last_err
     return {
-        "score": 8,
-        "role_type": "Check JD",
+        "eval_ok": False,
+        "score": 0,
+        "role_type": "Deferred",
         "yoe_mentioned": "Check JD",
-        "reason": f"Auto-passed (Gemini check failed: {stats.get('last_error', 'error')})",
+        "reason": f"Gemini check failed ({last_err}); deferred for retry",
         "missing_keywords": [],
         "outreach_note": "",
     }
@@ -718,7 +740,7 @@ def fetch_smartrecruiters_jobs() -> tuple[list[dict], dict]:
 def fetch_jobicy_jobs() -> tuple[list[dict], dict]:
     found, seen_urls, fetched, errors = [], set(), 0, []
     url = "https://jobicy.com/api/jobs"
-    for tag in ["react", "javascript", "full-stack"]:
+    for tag in ["react", "frontend", "typescript"]:
         params = {"count": 50, "industry": "engineering", "tag": tag}
         try:
             resp = requests.get(url, params=params, headers=HEADERS, timeout=15)
@@ -752,7 +774,6 @@ def fetch_jobicy_jobs() -> tuple[list[dict], dict]:
 
 def fetch_remotive_jobs() -> tuple[list[dict], dict]:
     found, fetched = [], 0
-    # Broad software-dev feed (filtered locally against all verified skills)
     url = "https://remotive.com/api/remote-jobs?category=software-dev"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=15)
@@ -777,7 +798,6 @@ def fetch_remotive_jobs() -> tuple[list[dict], dict]:
 
 def fetch_remoteok_jobs() -> tuple[list[dict], dict]:
     found, fetched = [], 0
-    # Main feed returns latest jobs across all dev stacks (single request)
     url = "https://remoteok.com/api"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=15)
@@ -805,7 +825,6 @@ def fetch_wwr_jobs() -> tuple[list[dict], dict]:
     found, fetched, errors = [], 0, []
     feeds = [
         "https://weworkremotely.com/categories/remote-front-end-programming-jobs.rss",
-        "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss",
     ]
     for feed_url in feeds:
         try:
@@ -886,31 +905,46 @@ def fetch_jsearch_jobs() -> tuple[list[dict], dict]:
     if not RAPIDAPI_KEY:
         return [], {"source": "JSearch", "status": "skipped", "fetched": 0, "matched": 0, "note": "missing RAPIDAPI_KEY"}
     found, fetched, errors = [], 0, []
-    url = "https://jsearch.p.rapidapi.com/search"
+    # OpenWeb Ninja JSearch migrated from deprecated /search (v1 -> 404) to /search-v2
+    url = "https://jsearch.p.rapidapi.com/search-v2"
     headers = {
         "X-RapidAPI-Key": RAPIDAPI_KEY,
         "X-RapidAPI-Host": "jsearch.p.rapidapi.com",
     }
-    # 4 queries/day ≈ 120 requests/month (safely under Basic ~200/month limit)
+    # 4 queries/day ≈ 120 requests/month (under Basic ~200/month limit)
     queries = [
-        "React frontend developer 1-3 years Hyderabad",
-        "Full stack developer React Java 1-3 years India",
-        "Software engineer JavaScript TypeScript React Hyderabad Bangalore Pune",
-        "Frontend full stack developer React remote India",
+        "React developer Hyderabad",
+        "Frontend developer React Bangalore Pune",
+        "React.js TypeScript developer India",
+        "Frontend React developer remote India",
     ]
     for q in queries:
-        params = {"query": q, "page": "1", "num_pages": "1", "date_posted": "3days"}
+        params = {
+            "query": q,
+            "country": "in",
+            "date_posted": "3days",
+            "num_pages": "1",
+        }
         try:
-            resp = requests.get(url, headers=headers, params=params, timeout=15)
+            resp = requests.get(url, headers=headers, params=params, timeout=35)
+            if resp.status_code == 503:
+                time.sleep(2)
+                resp = requests.get(url, headers=headers, params=params, timeout=35)
             if resp.status_code != 200:
                 errors.append(f"HTTP {resp.status_code}")
                 if resp.status_code in (401, 403, 429):
                     break
                 continue
-            jobs = resp.json().get("data", [])
+            data_obj = resp.json().get("data")
+            if isinstance(data_obj, dict):
+                jobs = data_obj.get("jobs") or []
+            elif isinstance(data_obj, list):
+                jobs = data_obj
+            else:
+                jobs = []
             fetched += len(jobs)
             for job in jobs:
-                dt = parse_date(job.get("job_posted_at_timestamp"))
+                dt = parse_date(job.get("job_posted_at_timestamp") or job.get("job_posted_at_datetime_utc"))
                 if not is_recent(dt, allow_missing=True):
                     continue
                 title = job.get("job_title", "")
@@ -919,7 +953,9 @@ def fetch_jsearch_jobs() -> tuple[list[dict], dict]:
                 location = ", ".join(p for p in [city, country] if p) or "India"
                 if job.get("job_is_remote"):
                     location = f"{location} (Remote)"
-                link = job.get("job_apply_link", "")
+                link = job.get("job_apply_link") or ""
+                if not link and isinstance(job.get("apply_options"), list) and job["apply_options"]:
+                    link = job["apply_options"][0].get("apply_link", "")
                 company = job.get("employer_name", "Unknown")
                 raw_desc = job.get("job_description", "")
                 if link and is_match(title, location, clean_html(raw_desc)):
@@ -928,7 +964,7 @@ def fetch_jsearch_jobs() -> tuple[list[dict], dict]:
             errors.append(type(exc).__name__)
     return found, {
         "source": "JSearch",
-        "status": "error" if errors else "ok",
+        "status": "error" if (errors and fetched == 0) else "ok",
         "fetched": fetched,
         "matched": len(found),
         "note": "; ".join(sorted(set(errors))),
@@ -943,7 +979,9 @@ def fetch_adzuna_jobs() -> tuple[list[dict], dict]:
         ("react", "Hyderabad"),
         ("react", "Bangalore"),
         ("react", "Pune"),
-        ("spring boot", ""),
+        ("frontend", "Hyderabad"),
+        ("frontend", "Bangalore"),
+        ("react", ""),
     ]
     for keyword, city in searches:
         url = "https://api.adzuna.com/v1/api/jobs/in/search/1"
@@ -981,7 +1019,7 @@ def fetch_adzuna_jobs() -> tuple[list[dict], dict]:
             errors.append(type(exc).__name__)
     return found, {
         "source": "Adzuna",
-        "status": "error" if errors else "ok",
+        "status": "error" if (errors and fetched == 0) else "ok",
         "fetched": fetched,
         "matched": len(found),
         "note": "; ".join(sorted(set(errors))),
@@ -999,7 +1037,8 @@ def fetch_jooble_jobs() -> tuple[list[dict], dict]:
         ("react", "Bangalore"),
         ("react", "Pune"),
         ("react", "Remote"),
-        ("spring boot", "India"),
+        ("frontend", "Hyderabad"),
+        ("frontend", "India"),
     ]
     for keywords, city in searches:
         try:
@@ -1034,14 +1073,14 @@ def fetch_jooble_jobs() -> tuple[list[dict], dict]:
             errors.append(type(exc).__name__)
     return found, {
         "source": "Jooble",
-        "status": "error" if errors else "ok",
+        "status": "error" if (errors and fetched == 0) else "ok",
         "fetched": fetched,
         "matched": len(found),
         "note": "; ".join(sorted(set(errors))),
     }
 
 
-# --- CSV TRACKER (AUTO-MIGRATES OLD 13-COLUMN HEADERS) ---
+# --- CSV TRACKER (AUTO-MIGRATES OLD HEADERS) ---
 
 def ensure_tracker_schema(tracker_path: str) -> set:
     existing_urls = set()
@@ -1094,7 +1133,7 @@ def append_to_tracker(jobs: list[dict], tracker_path: str = TRACKER_FILE) -> int
                 "Hot": "YES" if job.get("is_hot") else "No",
                 "Company": job["company"].replace("\n", " "),
                 "Role": job["title"].replace("\n", " "),
-                "Role Type": job.get("role_type", "Software"),
+                "Role Type": job.get("role_type", "Frontend / React"),
                 "Location": job["location"].replace("\n", " "),
                 "Source": job["source"],
                 "Score": f"{job['score']}/10",
@@ -1115,7 +1154,7 @@ def format_job_entry(job: dict) -> str:
     tag = "[HOT] " if job.get("is_hot") else ""
     lines = [
         f"{tag}{job['title']} — {job['company']}",
-        f"  Track: {job.get('role_type', 'Software')} | {job['location']} | {job['source']} | Posted: {job['posted_age']}",
+        f"  Track: {job.get('role_type', 'Frontend / React')} | {job['location']} | {job['source']} | Posted: {job['posted_age']}",
         f"  Fit: {job['score']}/10 | Exp: {job.get('yoe_mentioned', 'Not listed')}",
     ]
     if job.get("matched_skills"):
@@ -1134,7 +1173,7 @@ def format_job_entry(job: dict) -> str:
 
 def build_telegram_chunks(jobs: list[dict], source_warning: str = "") -> list[str]:
     hot_count = sum(1 for j in jobs if j.get("is_hot"))
-    header = f"Fresh Skill-Matched Jobs ({len(jobs)} total, {hot_count} HOT | last {MAX_JOB_AGE_DAYS}d):"
+    header = f"Fresh React/Frontend Jobs ({len(jobs)} total, {hot_count} HOT | last {MAX_JOB_AGE_DAYS}d):"
     chunks = []
     current = [header]
     current_len = len(header)
@@ -1225,22 +1264,30 @@ def main() -> None:
     candidates.sort(key=lambda j: (j["posted_ts"] > 0, j["posted_ts"]), reverse=True)
     to_evaluate = candidates[:MAX_GEMINI_EVAL]
 
-    gemini_stats = {"evaluated": 0, "skipped": 0, "errors": 0, "last_error": ""}
+    gemini_stats = {"evaluated": 0, "skipped": 0, "errors": 0, "last_error": "", "models_used": {}}
     matched_jobs = []
 
     for idx, job in enumerate(to_evaluate):
         eval_res = evaluate_job_with_gemini(job, gemini_stats)
-        seen.add(job["id"])
-        if job["fingerprint"]:
-            seen.add(job["fingerprint"])
+
+        # Only mark as seen if Gemini actually evaluated it (failed checks retry on next run)
+        if eval_res.get("eval_ok"):
+            seen.add(job["id"])
+            if job["fingerprint"]:
+                seen.add(job["fingerprint"])
 
         job.update(eval_res)
-        if job["score"] >= MIN_FIT_SCORE:
+        if eval_res.get("eval_ok") and job["score"] >= MIN_FIT_SCORE:
             job["is_hot"] = is_hot_job(job)
             matched_jobs.append(job)
 
         if GEMINI_API_KEY and idx < len(to_evaluate) - 1:
             time.sleep(GEMINI_DELAY_SEC)
+
+    if gemini_stats["errors"]:
+        api_warnings.append(
+            f"Gemini deferred {gemini_stats['errors']} job(s) to next run ({gemini_stats['last_error']})"
+        )
 
     # Sort highest score first, then newest first
     matched_jobs.sort(key=lambda j: (-j["score"], -(j["posted_ts"] or 0)))
@@ -1252,18 +1299,18 @@ def main() -> None:
         print(f"{h['source']:<16} {h['status']:<8} fetched={h['fetched']:<4} matched={h['matched']:<3}{extra}")
     print(f"Duplicates skipped (seen + cross-source): {dup_count}")
     print(f"Unseen candidates: {len(candidates)} (evaluated: {len(to_evaluate)}, deferred: {max(0, len(candidates) - len(to_evaluate))})")
-    print(f"Gemini ({GEMINI_MODEL}): {gemini_stats}")
+    print(f"Gemini models={GEMINI_MODELS}: {gemini_stats}")
     print("=============================\n")
 
     warning_line = f"Source note: {', '.join(api_warnings)}" if api_warnings else ""
 
     if not matched_jobs:
         save_seen(seen)
-        msg = f"Daily check complete — 0 fresh skill-matched jobs (last {MAX_JOB_AGE_DAYS}d)."
+        msg = f"Daily check complete — 0 fresh React/Frontend jobs (last {MAX_JOB_AGE_DAYS}d)."
         if warning_line:
             msg += f"\n{warning_line}"
         send_telegram(msg)
-        print("No fresh matching jobs found today.")
+        print("No fresh matching frontend jobs found today.")
         return
 
     to_send = matched_jobs[:MAX_TELEGRAM_JOBS]
@@ -1274,7 +1321,7 @@ def main() -> None:
         send_telegram(chunk)
 
     save_seen(seen)
-    print(f"Sent {len(to_send)} fresh skill-matched jobs to Telegram.")
+    print(f"Sent {len(to_send)} fresh React/Frontend jobs to Telegram.")
 
 
 if __name__ == "__main__":
